@@ -4,10 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#050814" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <!-- 严格内容安全策略：默认零外联请求；仅允许用户主动开启“手势”时从 jsdelivr 加载固定版本 MediaPipe -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'none';" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='52' font-size='52'%3E%F0%9F%8E%84%3C/text%3E%3C/svg%3E" />
+  <!-- 严格内容安全策略：默认零外联请求；仅允许用户主动开启“手势”时按需加载固定版本 MediaPipe -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; connect-src 'self' blob: data: https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'none';" />
   <title>冬夜星愿树 · 浪漫手机竖屏 3D 圣诞树</title>
   <style>
     :root {
@@ -1064,7 +1066,7 @@
   <!-- 隔空手势角落预览窗（仅主动开启手势后显示） -->
   <div id="gesture-hud" class="gesture-hud hide-on-immersive">
     <div class="gesture-preview-box">
-      <video id="gesture-video" playsinline muted autoplay></video>
+      <video id="gesture-video" playsinline webkit-playsinline x5-playsinline muted autoplay></video>
       <canvas id="gesture-overlay" width="96" height="72"></canvas>
     </div>
     <div id="gesture-status" class="gesture-status-tag">手势准备中</div>
@@ -1164,7 +1166,7 @@
         <h2 id="title-gesture" class="modal-title">开启 21 点隔空手势交互</h2>
         <button class="modal-close" type="button" data-close="modal-gesture" aria-label="关闭">×</button>
       </div>
-      <p class="modal-desc">隐私保护承诺：仅调用前置摄像头在本地实时识别手部关键点，绝不录制、保存或上传任何画面；关闭手势后立即释放摄像头。需从 jsDelivr 按需加载 Google MediaPipe 手势识别引擎（手机端需 HTTPS）。</p>
+      <p class="modal-desc">隐私保护承诺：仅调用前置摄像头在本地实时识别手部动作，绝不录制、保存或上传任何画面；关闭手势后立即释放摄像头。开启时自动多节点加速加载 MediaPipe 21 点引擎，弱网时无缝切换纯本地极速挥手模式（手机端需 HTTPS）。</p>
       <ul class="gesture-guide-list">
         <li>🖐 <strong>五指张开</strong>：粒子散开为漫天金色星海</li>
         <li>✊ <strong>握紧拳头</strong>：星海重新聚拢为 3D 圣诞树</li>
@@ -1236,7 +1238,12 @@
       const MAX_PHOTO_COUNT = 12;
       const MAX_FILE_BYTES = 15 * 1024 * 1024;
       const MEDIAPIPE_VERSION = "0.4.1675469240";
-      const MEDIAPIPE_BASE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`;
+      const MEDIAPIPE_CDNS = [
+        `https://fastly.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
+        `https://gcore.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
+        `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
+        `https://unpkg.com/@mediapipe/hands@${MEDIAPIPE_VERSION}`
+      ];
 
       function sanitizeText(raw, maxLen, fallback = "") {
         if (typeof raw !== "string") return fallback;
@@ -1389,6 +1396,7 @@
           this.nextNoteTime = 0;
           this.timerId = null;
           this.visualStart = performance.now() / 1000;
+          this.onStateChange = null;
 
           // C 大调清澈高音区 (G5-G6) 八分音符序列：前 2 步为标志性弱起 "We" (G5)，之后每 6 步一小节
           this.melody = [
@@ -1453,6 +1461,10 @@
           return 440 * Math.pow(2, (midi - 69) / 12);
         }
 
+        isActuallyRunning() {
+          return Boolean(this.playing && this.ctx && this.ctx.state === "running");
+        }
+
         toggle() {
           if (this.playing) {
             this.stop();
@@ -1490,9 +1502,33 @@
             hp.connect(wet);
             wet.connect(this.masterGain);
             this.reverbSend = delay;
+
+            this.ctx.onstatechange = () => {
+              if (this.playing && this.ctx && this.ctx.state === "running") {
+                this.nextNoteTime = this.ctx.currentTime + 0.04;
+              }
+              if (this.onStateChange) this.onStateChange(this.playing);
+            };
           }
+
+          // 兼容 iOS Safari / 微信 WKWebView：在手势上下文播放 1-sample 静音 buffer 彻底解锁音频
+          try {
+            const silentBuf = this.ctx.createBuffer(1, 1, 22050);
+            const silentSrc = this.ctx.createBufferSource();
+            silentSrc.buffer = silentBuf;
+            silentSrc.connect(this.ctx.destination);
+            silentSrc.start(0);
+          } catch (_) {}
+
           if (this.ctx.state === "suspended") {
-            this.ctx.resume();
+            try {
+              this.ctx.resume().then(() => {
+                if (this.playing && this.ctx && this.ctx.state === "running") {
+                  this.nextNoteTime = this.ctx.currentTime + 0.04;
+                }
+                if (this.onStateChange) this.onStateChange(this.playing);
+              }).catch(() => {});
+            } catch (_) {}
           }
           if (!this.playing) {
             this.playing = true;
@@ -1500,7 +1536,8 @@
             this.nextNoteTime = this.ctx.currentTime + 0.05;
             this.timerId = setInterval(() => this._schedule(), 35);
           }
-          return true;
+          if (this.onStateChange) this.onStateChange(this.playing);
+          return this.playing;
         }
 
         stop() {
@@ -1509,10 +1546,11 @@
             clearInterval(this.timerId);
             this.timerId = null;
           }
+          if (this.onStateChange) this.onStateChange(false);
         }
 
         _schedule() {
-          if (!this.playing || !this.ctx) return;
+          if (!this.playing || !this.ctx || this.ctx.state !== "running") return;
           while (this.nextNoteTime < this.ctx.currentTime + 0.18) {
             const idx = this.stepIndex;
             const mNote = this.melody[idx];
@@ -3766,7 +3804,9 @@
       };
 
       const urlParams = new URLSearchParams(window.location.search);
-      const isGiftMode = urlParams.get("gift") === "1" || urlParams.get("open") === "1" || embeddedGift.gift === true;
+      // 裸链接默认进入 3D 丝绒礼盒开场仪式；仅显式 ?gift=0 时直接跳过
+      const isGiftMode = urlParams.get("gift") !== "0";
+      const isRecipientClean = urlParams.get("clean") === "1" || Boolean(urlParams.get("to")) || embeddedGift.gift === true;
 
       const cameraState = {
         yaw: 0.15,
@@ -3939,8 +3979,8 @@
         cameraState.openingActive = false;
 
         // 1. 立即响起轻快《我们祝你圣诞快乐》八音盒，快速淡出文字并触发 3D 丝绒礼盒掀盖喷泉
-        const started = audio.start();
-        if (started) btnMusic.classList.add("active");
+        userMutedMusic = false;
+        tryAutoStartMusic();
         giftBoxWrapEl.classList.add("opening");
         openingOverlayEl.classList.add("opening-now");
         cameraState.giftOpeningAnim = { active: true, elapsed: 0, fountainStage: 0 };
@@ -3969,7 +4009,7 @@
       }
 
       if (isGiftMode) {
-        enterOpeningPreview(true);
+        enterOpeningPreview(isRecipientClean);
       }
 
       document.getElementById("btn-open-gift").addEventListener("click", triggerRomanticReveal);
@@ -3999,24 +4039,84 @@
         });
       });
 
-      let userTouchedMusic = false;
-      btnMusic.addEventListener("click", () => {
-        userTouchedMusic = true;
-        const on = audio.toggle();
-        btnMusic.classList.toggle("active", on);
-        showToast(on ? "《我们祝你圣诞快乐》八音盒已开启" : "八音盒已静音", 1800);
-      });
+      let userMutedMusic = false;
+      function syncMusicBtn() {
+        btnMusic.classList.toggle("active", audio.playing);
+      }
+      audio.onStateChange = () => syncMusicBtn();
 
-      // 普通模式首次轻触屏幕任意处（非点音乐按钮自身），自动解锁并播放八音盒防止忘开
-      document.addEventListener("pointerdown", (e) => {
-        if (userTouchedMusic || audio.playing || cameraState.openingActive) return;
-        if (e.target && e.target.closest && e.target.closest("#btn-music")) return;
-        userTouchedMusic = true;
-        if (audio.start()) {
-          btnMusic.classList.add("active");
+      function tryAutoStartMusic() {
+        if (userMutedMusic) return false;
+        if (!audio.isActuallyRunning()) {
+          audio.start();
+        }
+        syncMusicBtn();
+        return audio.isActuallyRunning();
+      }
+
+      btnMusic.addEventListener("click", () => {
+        if (audio.playing) {
+          userMutedMusic = true;
+          audio.stop();
+          syncMusicBtn();
+          showToast("八音盒已静音", 1600);
+        } else {
+          userMutedMusic = false;
+          audio.start();
+          syncMusicBtn();
           showToast("《我们祝你圣诞快乐》八音盒已开启", 1800);
         }
-      }, { once: true });
+      });
+
+      const audioUnlockEvents = ["pointerdown", "touchstart", "touchend", "click", "keydown"];
+      function removeAudioUnlockListeners() {
+        audioUnlockEvents.forEach((evt) => {
+          document.removeEventListener(evt, unlockAudioOnGesture, true);
+        });
+      }
+
+      function unlockAudioOnGesture(e) {
+        if (userMutedMusic) return;
+        if (e && e.target && e.target.closest && e.target.closest("#btn-music")) return;
+        tryAutoStartMusic();
+        setTimeout(() => {
+          if (audio.isActuallyRunning()) {
+            removeAudioUnlockListeners();
+          }
+        }, 120);
+      }
+
+      audioUnlockEvents.forEach((evt) => {
+        document.addEventListener(evt, unlockAudioOnGesture, { capture: true, passive: true });
+      });
+
+      // 第 1 层：尝试在页面打开瞬间直接播放（支持自动播放的浏览器会直接响起；若被系统拦截则静默等待微信/触控解锁）
+      (function probeAutoPlay() {
+        if (userMutedMusic) return;
+        audio.start();
+        setTimeout(() => {
+          if (userMutedMusic) return;
+          if (audio.isActuallyRunning()) {
+            syncMusicBtn();
+            removeAudioUnlockListeners();
+          } else {
+            audio.stop();
+            syncMusicBtn();
+          }
+        }, 160);
+      })();
+
+      // 第 2 层：微信内置浏览器自动播放唤醒钩子
+      document.addEventListener("WeixinJSBridgeReady", () => {
+        if (!userMutedMusic) tryAutoStartMusic();
+      }, false);
+      if (window.WeixinJSBridge && typeof window.WeixinJSBridge.invoke === "function") {
+        try {
+          window.WeixinJSBridge.invoke("getNetworkType", {}, () => {
+            if (!userMutedMusic) tryAutoStartMusic();
+          });
+        } catch (_) {}
+      }
 
       const btnImmersive = document.getElementById("btn-immersive");
       btnImmersive.addEventListener("click", () => {
@@ -4359,7 +4459,7 @@
         cameraState.distance = Math.max(3.8, Math.min(11.5, cameraState.distance + e.deltaY * 0.004));
       }, { passive: false });
 
-      /* ---------------- 可选按需加载 MediaPipe 21 点隔空手势 ---------------- */
+      /* ---------------- 可选按需加载 MediaPipe 21 点隔空手势 + 纯本地极速兜底 ---------------- */
       const gestureBtn = document.getElementById("btn-gesture");
       const gestureHud = document.getElementById("gesture-hud");
       const gestureVideo = document.getElementById("gesture-video");
@@ -4367,40 +4467,90 @@
       const gestureStatus = document.getElementById("gesture-status");
       const overlayCtx = gestureOverlay.getContext("2d");
 
+      const MOTION_W = 48;
+      const MOTION_H = 36;
+      const motionCanvas = document.createElement("canvas");
+      motionCanvas.width = MOTION_W;
+      motionCanvas.height = MOTION_H;
+      const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
+
       const gestureEngine = {
         active: false,
+        mode: "idle", // idle | mediapipe | motion
+        cdnBase: "",
         stream: null,
         hands: null,
         loopId: null,
         lastDetectMs: 0,
         lastPalmX: null,
-        pinchLatch: false
+        pinchLatch: false,
+        mpErrorCount: 0,
+        motion: {
+          prevFrame: null,
+          lastCenterX: null,
+          smoothDeltaX: 0,
+          lastMorphAt: 0
+        }
       };
 
-      function loadScriptOnce(src) {
+      function loadScriptWithTimeout(src, timeoutMs = 5500) {
         return new Promise((resolve, reject) => {
-          if (window.Hands) {
-            resolve();
-            return;
-          }
           const existing = document.querySelector(`script[src="${src}"]`);
-          if (existing) {
-            existing.addEventListener("load", resolve, { once: true });
-            existing.addEventListener("error", reject, { once: true });
-            return;
-          }
+          if (existing) existing.remove();
           const s = document.createElement("script");
+          let settled = false;
+          const cleanup = () => { clearTimeout(timer); };
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            s.remove();
+            reject(new Error("加载超时: " + src));
+          }, timeoutMs);
           s.src = src;
           s.crossOrigin = "anonymous";
-          s.onload = resolve;
-          s.onerror = () => reject(new Error("手势引擎加载失败"));
+          s.onload = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          s.onerror = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            s.remove();
+            reject(new Error("加载失败: " + src));
+          };
           document.head.appendChild(s);
         });
       }
 
+      async function loadMediaPipeHands() {
+        if (window.Hands && gestureEngine.cdnBase) return;
+        let lastErr = null;
+        for (const base of MEDIAPIPE_CDNS) {
+          try {
+            await loadScriptWithTimeout(`${base}/hands.js`, 5200);
+            if (window.Hands) {
+              gestureEngine.cdnBase = base;
+              return;
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        throw lastErr || new Error("所有手势节点不可达");
+      }
+
       function stopGesture() {
         gestureEngine.active = false;
+        gestureEngine.mode = "idle";
         gestureEngine.lastPalmX = null;
+        gestureEngine.pinchLatch = false;
+        gestureEngine.mpErrorCount = 0;
+        gestureEngine.motion.prevFrame = null;
+        gestureEngine.motion.lastCenterX = null;
+        gestureEngine.motion.smoothDeltaX = 0;
         if (gestureEngine.loopId) {
           cancelAnimationFrame(gestureEngine.loopId);
           gestureEngine.loopId = null;
@@ -4415,7 +4565,81 @@
         overlayCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
       }
 
+      function processMotionFallbackFrame(nowMs) {
+        if (!motionCtx || gestureVideo.readyState < 2) return;
+        motionCtx.drawImage(gestureVideo, 0, 0, MOTION_W, MOTION_H);
+        const data = motionCtx.getImageData(0, 0, MOTION_W, MOTION_H).data;
+        const curr = new Uint8Array(MOTION_W * MOTION_H);
+        for (let i = 0, p = 0; i < curr.length; i++, p += 4) {
+          curr[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+        }
+        const prev = gestureEngine.motion.prevFrame;
+        gestureEngine.motion.prevFrame = curr;
+        overlayCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
+        if (!prev) {
+          gestureStatus.textContent = "本地手势 · 挥手控树";
+          return;
+        }
+
+        let activeCount = 0;
+        let sumX = 0;
+        let sumY = 0;
+        for (let y = 0; y < MOTION_H; y++) {
+          for (let x = 0; x < MOTION_W; x++) {
+            const idx = y * MOTION_W + x;
+            if (Math.abs(curr[idx] - prev[idx]) > 26) {
+              activeCount++;
+              sumX += x;
+              sumY += y;
+            }
+          }
+        }
+        const motionRatio = activeCount / (MOTION_W * MOTION_H);
+        const m = gestureEngine.motion;
+
+        if (motionRatio > 0.42 && nowMs - m.lastMorphAt > 1450) {
+          m.lastMorphAt = nowMs;
+          toggleScatter();
+          gestureStatus.textContent = "本地手势 · 切换形态";
+          m.lastCenterX = null;
+          return;
+        }
+
+        if (motionRatio > 0.035 && motionRatio <= 0.65 && activeCount > 12) {
+          const cx = (sumX / activeCount) / MOTION_W;
+          const cy = (sumY / activeCount) / MOTION_H;
+          overlayCtx.fillStyle = "rgba(255, 229, 143, 0.9)";
+          overlayCtx.beginPath();
+          overlayCtx.arc(cx * gestureOverlay.width, cy * gestureOverlay.height, 4.5, 0, Math.PI * 2);
+          overlayCtx.fill();
+
+          if (m.lastCenterX !== null) {
+            const dx = cx - m.lastCenterX;
+            if (Math.abs(dx) > 0.012 && Math.abs(dx) < 0.25) {
+              m.smoothDeltaX = m.smoothDeltaX * 0.45 + dx * 0.55;
+              cameraState.yaw += m.smoothDeltaX * 4.2;
+              gestureStatus.textContent = "本地手势 · 挥手旋转";
+            }
+          }
+          m.lastCenterX = cx;
+        } else {
+          m.lastCenterX = null;
+          m.smoothDeltaX *= 0.8;
+          gestureStatus.textContent = "本地手势 · 挥手控树";
+        }
+      }
+
+      function startMotionFallbackLoop(toastMsg) {
+        if (!gestureEngine.active) return;
+        gestureEngine.mode = "motion";
+        gestureEngine.motion.prevFrame = null;
+        gestureEngine.motion.lastCenterX = null;
+        gestureStatus.textContent = "本地手势已就绪";
+        if (toastMsg) showToast(toastMsg, 3200);
+      }
+
       function handleHandResults(results) {
+        if (!gestureEngine.active || gestureEngine.mode !== "mediapipe") return;
         overlayCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
         const lms = results && results.multiHandLandmarks && results.multiHandLandmarks[0];
         if (!lms) {
@@ -4485,59 +4709,153 @@
         gestureEngine.lastPalmX = palmX;
       }
 
+      async function requestCameraStream() {
+        const attempts = [
+          { video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
+          { video: true, audio: false }
+        ];
+        let lastErr = null;
+        for (let i = 0; i < attempts.length; i++) {
+          try {
+            return await navigator.mediaDevices.getUserMedia(attempts[i]);
+          } catch (err) {
+            lastErr = err;
+            if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr || new Error("摄像头请求失败");
+      }
+
       async function startGesture() {
+        const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
         if (!window.isSecureContext) {
-          showToast("手机开启摄像头需通过 HTTPS 访问（详见 README 部署教程）", 3600);
+          showToast("开启摄像头需通过 HTTPS 链接访问", 3400);
           return;
         }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showToast("当前浏览器不支持摄像头访问");
+          showToast(
+            isWeChat
+              ? "微信内置浏览器暂不支持摄像头，请点右上角「···」选「在浏览器打开」"
+              : "当前浏览器不支持摄像头访问",
+            3800
+          );
           return;
         }
-        gestureStatus.textContent = "加载手势引擎...";
+
+        gestureStatus.textContent = "请求摄像头权限...";
         gestureHud.classList.add("active");
         gestureBtn.classList.add("active");
 
+        // 1. 第一时间在点击上下文申请摄像头，避免异步等待 CDN 后被移动端拦截权限弹窗
+        let stream;
         try {
-          await loadScriptOnce(`${MEDIAPIPE_BASE_URL}/hands.js`);
-          if (!gestureEngine.hands) {
-            const hands = new window.Hands({
-              locateFile: (file) => `${MEDIAPIPE_BASE_URL}/${file}`
-            });
-            hands.setOptions({
-              maxNumHands: 1,
-              modelComplexity: 0,
-              minDetectionConfidence: 0.65,
-              minTrackingConfidence: 0.6
-            });
-            hands.onResults(handleHandResults);
-            gestureEngine.hands = hands;
+          stream = await requestCameraStream();
+        } catch (err) {
+          stopGesture();
+          const errName = err && err.name ? err.name : "";
+          if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+            showToast(
+              isWeChat
+                ? "请授权摄像头，或点右上角「···」选择「在浏览器打开」"
+                : "请在浏览器弹窗中允许前置摄像头权限后重试",
+              3800
+            );
+          } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+            showToast("未检测到可用的前置摄像头", 3200);
+          } else {
+            showToast(
+              isWeChat
+                ? "微信内无法调起摄像头，请点右上角「···」选「在浏览器打开」"
+                : "摄像头启动失败，请确认未被其他应用占用",
+              3600
+            );
           }
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
-            audio: false
-          });
+          return;
+        }
+
+        try {
           gestureEngine.stream = stream;
           gestureVideo.srcObject = stream;
           await gestureVideo.play();
-          gestureEngine.active = true;
-          gestureStatus.textContent = "手势已就绪";
-          showToast("21 点隔空手势已开启");
+        } catch (_) {
+          stopGesture();
+          showToast("摄像头画面启动失败，请重试", 3000);
+          return;
+        }
 
-          const pump = async (now) => {
-            if (!gestureEngine.active) return;
-            if (now - gestureEngine.lastDetectMs > 60 && gestureVideo.readyState >= 2) {
+        gestureEngine.active = true;
+        gestureEngine.mode = "idle";
+        gestureStatus.textContent = "加载 21 点引擎...";
+
+        const pump = async (now) => {
+          if (!gestureEngine.active) return;
+          if (gestureEngine.mode === "mediapipe") {
+            if (now - gestureEngine.lastDetectMs > 60 && gestureVideo.readyState >= 2 && gestureEngine.hands) {
               gestureEngine.lastDetectMs = now;
               try {
                 await gestureEngine.hands.send({ image: gestureVideo });
-              } catch (_) {}
+                gestureEngine.mpErrorCount = 0;
+              } catch (_) {
+                gestureEngine.mpErrorCount++;
+                if (gestureEngine.mpErrorCount > 8) {
+                  startMotionFallbackLoop("21 点引擎异常，已自动切换本地极速手势");
+                }
+              }
             }
-            gestureEngine.loopId = requestAnimationFrame(pump);
-          };
+          } else if (gestureEngine.mode === "motion") {
+            if (now - gestureEngine.lastDetectMs > 75) {
+              gestureEngine.lastDetectMs = now;
+              processMotionFallbackFrame(now);
+            }
+          }
           gestureEngine.loopId = requestAnimationFrame(pump);
-        } catch (err) {
-          stopGesture();
-          showToast("手势开启失败：请确认已授权摄像头且网络可访问 jsDelivr", 3200);
+        };
+        gestureEngine.loopId = requestAnimationFrame(pump);
+
+        // 2. 在 9 秒超时保护下并行加载多 CDN 节点 MediaPipe；不可达时自动降级到纯本地极速手势
+        try {
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("MediaPipe 初始化超时")), 9000)
+          );
+          await Promise.race([
+            (async () => {
+              await loadMediaPipeHands();
+              if (!gestureEngine.active) return;
+              if (!gestureEngine.hands) {
+                const hands = new window.Hands({
+                  locateFile: (file) => `${gestureEngine.cdnBase}/${file}`
+                });
+                hands.setOptions({
+                  maxNumHands: 1,
+                  modelComplexity: 0,
+                  minDetectionConfidence: 0.65,
+                  minTrackingConfidence: 0.6
+                });
+                hands.onResults(handleHandResults);
+                if (typeof hands.initialize === "function") {
+                  await hands.initialize();
+                }
+                gestureEngine.hands = hands;
+              }
+              if (!gestureEngine.active) return;
+              if (gestureVideo.readyState >= 2) {
+                await gestureEngine.hands.send({ image: gestureVideo });
+              }
+            })(),
+            timeoutPromise
+          ]);
+          if (gestureEngine.active) {
+            gestureEngine.mode = "mediapipe";
+            gestureEngine.mpErrorCount = 0;
+            gestureStatus.textContent = "手势已就绪";
+            showToast("21 点隔空手势已开启");
+          }
+        } catch (_) {
+          if (gestureEngine.active) {
+            startMotionFallbackLoop("网络加载受限，已启用本地极速手势：左右挥手旋转 · 挥掌变身");
+          }
         }
       }
 
