@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='52' font-size='52'%3E%F0%9F%8E%84%3C/text%3E%3C/svg%3E" />
   <!-- 严格内容安全策略：默认零外联请求；仅允许用户主动开启“手势”时按需加载固定版本 MediaPipe -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; connect-src 'self' blob: data: https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://jsd.onmicrosoft.cn https://cdn.jsdmirror.com https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; connect-src 'self' blob: data: https://jsd.onmicrosoft.cn https://cdn.jsdmirror.com https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://cdn.jsdelivr.net https://unpkg.com; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'none';" />
   <title>冬夜星愿树 · 浪漫手机竖屏 3D 圣诞树</title>
   <style>
     :root {
@@ -1239,9 +1239,11 @@
       const MAX_FILE_BYTES = 15 * 1024 * 1024;
       const MEDIAPIPE_VERSION = "0.4.1675469240";
       const MEDIAPIPE_CDNS = [
+        `https://jsd.onmicrosoft.cn/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
         `https://fastly.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
         `https://gcore.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
         `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
+        `https://cdn.jsdmirror.com/npm/@mediapipe/hands@${MEDIAPIPE_VERSION}`,
         `https://unpkg.com/@mediapipe/hands@${MEDIAPIPE_VERSION}`
       ];
 
@@ -4476,6 +4478,9 @@
 
       const gestureEngine = {
         active: false,
+        upgrading: false,
+        sessionId: 0,
+        lastError: "",
         mode: "idle", // idle | mediapipe | motion
         cdnBase: "",
         stream: null,
@@ -4493,7 +4498,68 @@
         }
       };
 
-      function loadScriptWithTimeout(src, timeoutMs = 5500) {
+      function waitForVideoReady(video, timeoutMs = 4000) {
+        if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+          return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            clearInterval(poll);
+            video.removeEventListener("loadedmetadata", check);
+            video.removeEventListener("loadeddata", check);
+            resolve(ok);
+          };
+          const check = () => {
+            if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+              finish(true);
+            }
+          };
+          const timer = setTimeout(() => finish(video.readyState >= 2 && video.videoWidth > 0), timeoutMs);
+          const poll = setInterval(check, 60);
+          video.addEventListener("loadedmetadata", check);
+          video.addEventListener("loadeddata", check);
+        });
+      }
+
+      async function probeFastestCdn(timeoutMs = 3500) {
+        if (typeof Promise.any !== "function" || typeof AbortController !== "function") {
+          return null;
+        }
+        const controllers = [];
+        try {
+          const winner = await Promise.any(
+            MEDIAPIPE_CDNS.map((base) => {
+              const ac = new AbortController();
+              controllers.push(ac);
+              const t = setTimeout(() => ac.abort(), timeoutMs);
+              return fetch(`${base}/hands_solution_packed_assets.data`, {
+                method: "HEAD",
+                mode: "cors",
+                cache: "no-store",
+                signal: ac.signal
+              }).then((res) => {
+                clearTimeout(t);
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                return base;
+              }, (err) => {
+                clearTimeout(t);
+                throw err;
+              });
+            })
+          );
+          controllers.forEach((ac) => { try { ac.abort(); } catch (_) {} });
+          return winner;
+        } catch (_) {
+          controllers.forEach((ac) => { try { ac.abort(); } catch (_) {} });
+          return null;
+        }
+      }
+
+      function loadScriptWithTimeout(src, timeoutMs = 6500) {
         return new Promise((resolve, reject) => {
           const existing = document.querySelector(`script[src="${src}"]`);
           if (existing) existing.remove();
@@ -4527,10 +4593,14 @@
 
       async function loadMediaPipeHands() {
         if (window.Hands && gestureEngine.cdnBase) return;
+        const fastest = await probeFastestCdn(3500);
+        const candidates = fastest
+          ? [fastest, ...MEDIAPIPE_CDNS.filter((b) => b !== fastest)]
+          : [...MEDIAPIPE_CDNS];
         let lastErr = null;
-        for (const base of MEDIAPIPE_CDNS) {
+        for (const base of candidates) {
           try {
-            await loadScriptWithTimeout(`${base}/hands.js`, 5200);
+            await loadScriptWithTimeout(`${base}/hands.js`, 6500);
             if (window.Hands) {
               gestureEngine.cdnBase = base;
               return;
@@ -4544,6 +4614,8 @@
 
       function stopGesture() {
         gestureEngine.active = false;
+        gestureEngine.upgrading = false;
+        gestureEngine.sessionId++;
         gestureEngine.mode = "idle";
         gestureEngine.lastPalmX = null;
         gestureEngine.pinchLatch = false;
@@ -4566,7 +4638,7 @@
       }
 
       function processMotionFallbackFrame(nowMs) {
-        if (!motionCtx || gestureVideo.readyState < 2) return;
+        if (!motionCtx || gestureVideo.readyState < 2 || gestureVideo.videoWidth <= 0) return;
         motionCtx.drawImage(gestureVideo, 0, 0, MOTION_W, MOTION_H);
         const data = motionCtx.getImageData(0, 0, MOTION_W, MOTION_H).data;
         const curr = new Uint8Array(MOTION_W * MOTION_H);
@@ -4576,8 +4648,9 @@
         const prev = gestureEngine.motion.prevFrame;
         gestureEngine.motion.prevFrame = curr;
         overlayCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
+        const idleLabel = gestureEngine.upgrading ? "本地手势 · 21点加载中" : "本地手势 · 挥手控树";
         if (!prev) {
-          gestureStatus.textContent = "本地手势 · 挥手控树";
+          gestureStatus.textContent = idleLabel;
           return;
         }
 
@@ -4625,7 +4698,7 @@
         } else {
           m.lastCenterX = null;
           m.smoothDeltaX *= 0.8;
-          gestureStatus.textContent = "本地手势 · 挥手控树";
+          gestureStatus.textContent = idleLabel;
         }
       }
 
@@ -4785,20 +4858,27 @@
           return;
         }
 
+        const mySession = ++gestureEngine.sessionId;
         gestureEngine.active = true;
-        gestureEngine.mode = "idle";
-        gestureStatus.textContent = "加载 21 点引擎...";
+        gestureEngine.lastError = "";
 
         const pump = async (now) => {
-          if (!gestureEngine.active) return;
+          if (!gestureEngine.active || gestureEngine.sessionId !== mySession) return;
           if (gestureEngine.mode === "mediapipe") {
-            if (now - gestureEngine.lastDetectMs > 60 && gestureVideo.readyState >= 2 && gestureEngine.hands) {
+            if (
+              now - gestureEngine.lastDetectMs > 60 &&
+              gestureVideo.readyState >= 2 &&
+              gestureVideo.videoWidth > 0 &&
+              gestureVideo.videoHeight > 0 &&
+              gestureEngine.hands
+            ) {
               gestureEngine.lastDetectMs = now;
               try {
                 await gestureEngine.hands.send({ image: gestureVideo });
                 gestureEngine.mpErrorCount = 0;
-              } catch (_) {
+              } catch (err) {
                 gestureEngine.mpErrorCount++;
+                gestureEngine.lastError = String((err && err.message) || err || "send error");
                 if (gestureEngine.mpErrorCount > 8) {
                   startMotionFallbackLoop("21 点引擎异常，已自动切换本地极速手势");
                 }
@@ -4812,17 +4892,37 @@
           }
           gestureEngine.loopId = requestAnimationFrame(pump);
         };
+
+        await waitForVideoReady(gestureVideo, 3500);
+        if (!gestureEngine.active || gestureEngine.sessionId !== mySession) return;
+
+        // 2. 若已加载过 MediaPipe 引擎，秒开 21 点手势；首次开启先 0 等待启动本地手势，同时后台 28 秒并行竞速热升级 21 点
+        if (gestureEngine.hands) {
+          gestureEngine.upgrading = false;
+          gestureEngine.mode = "mediapipe";
+          gestureEngine.mpErrorCount = 0;
+          gestureStatus.textContent = "21 点手势已就绪";
+          showToast("21 点隔空手势已开启");
+          gestureEngine.loopId = requestAnimationFrame(pump);
+          return;
+        }
+
+        gestureEngine.upgrading = true;
+        gestureEngine.mode = "motion";
+        gestureEngine.motion.prevFrame = null;
+        gestureEngine.motion.lastCenterX = null;
+        gestureStatus.textContent = "本地手势 · 21点加载中";
+        showToast("手势已开启：可先挥手控树，21 点引擎加速加载中...", 2400);
         gestureEngine.loopId = requestAnimationFrame(pump);
 
-        // 2. 在 9 秒超时保护下并行加载多 CDN 节点 MediaPipe；不可达时自动降级到纯本地极速手势
         try {
           const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("MediaPipe 初始化超时")), 9000)
+            setTimeout(() => reject(new Error("MediaPipe 后台初始化超时")), 28000)
           );
           await Promise.race([
             (async () => {
               await loadMediaPipeHands();
-              if (!gestureEngine.active) return;
+              if (!gestureEngine.active || gestureEngine.sessionId !== mySession) return;
               if (!gestureEngine.hands) {
                 const hands = new window.Hands({
                   locateFile: (file) => `${gestureEngine.cdnBase}/${file}`
@@ -4839,22 +4939,26 @@
                 }
                 gestureEngine.hands = hands;
               }
-              if (!gestureEngine.active) return;
-              if (gestureVideo.readyState >= 2) {
+              if (!gestureEngine.active || gestureEngine.sessionId !== mySession) return;
+              if (gestureVideo.readyState >= 2 && gestureVideo.videoWidth > 0 && gestureVideo.videoHeight > 0) {
                 await gestureEngine.hands.send({ image: gestureVideo });
               }
             })(),
             timeoutPromise
           ]);
-          if (gestureEngine.active) {
+          if (gestureEngine.active && gestureEngine.sessionId === mySession) {
+            gestureEngine.upgrading = false;
             gestureEngine.mode = "mediapipe";
             gestureEngine.mpErrorCount = 0;
-            gestureStatus.textContent = "手势已就绪";
-            showToast("21 点隔空手势已开启");
+            gestureStatus.textContent = "21 点手势已就绪";
+            showToast("已升级为 21 点精细手势（张掌/握拳/捏合/挥手）", 2600);
           }
-        } catch (_) {
-          if (gestureEngine.active) {
-            startMotionFallbackLoop("网络加载受限，已启用本地极速手势：左右挥手旋转 · 挥掌变身");
+        } catch (err) {
+          if (gestureEngine.active && gestureEngine.sessionId === mySession) {
+            gestureEngine.upgrading = false;
+            gestureEngine.lastError = String((err && err.message) || err || "未知错误");
+            gestureStatus.textContent = "本地手势 · 挥手控树";
+            showToast("当前网络较慢，继续使用本地极速手势（挥手旋转 · 挥掌变身）", 3200);
           }
         }
       }
